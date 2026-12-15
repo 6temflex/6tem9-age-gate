@@ -9,3 +9,4 @@ Plugin WordPress léger, autonome et générique (mono-fichier `6tem9-age-gate.p
 - **SEO** : ne jamais masquer le contenu du site en `display: none` ni utiliser de balise `<h1>` dans la modale.
 - **Sécurité WordPress** : nettoyer toutes les entrées via `sanitize_settings()`, échapper les sorties (`esc_html`, `esc_attr`, `esc_url`, `wp_kses_post`), et interpréter les shortcodes via `do_shortcode()`.
 - **Conventions de code** : code abondamment commenté en français ; utiliser systématiquement `$this->` (en PHP) et `this.` (en JS si classe) pour accéder aux propriétés et méthodes.
+- **Changelog obligatoire** : à chaque modification du projet, ajouter une entrée datée dans `changelog.md` résumant les changements en 2 à 3 lignes maximum.
