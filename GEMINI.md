@@ -9,4 +9,11 @@ Plugin WordPress léger, autonome et générique (mono-fichier `6tem9-age-gate.p
 - **SEO** : ne jamais masquer le contenu du site en `display: none` ni utiliser de balise `<h1>` dans la modale.
 - **Sécurité WordPress** : nettoyer toutes les entrées via `sanitize_settings()`, échapper les sorties (`esc_html`, `esc_attr`, `esc_url`, `wp_kses_post`), et interpréter les shortcodes via `do_shortcode()`.
 - **Conventions de code** : code abondamment commenté en français ; utiliser systématiquement `$this->` (en PHP) et `this.` (en JS si classe) pour accéder aux propriétés et méthodes.
-- **Changelog obligatoire** : à chaque modification du projet, ajouter une entrée datée dans `changelog.md` résumant les changements en 2 à 3 lignes maximum.
+- **Règles de suivi (`AGENTS.md`)** : respecter impérativement les règles définies dans `AGENTS.md` (mise à jour de `changelog.md` et du relais de contexte ci-dessous).
+
+## Journal des évolutions récentes
+
+### 2026-12-15 — Mise en place du suivi et du relais multi-postes
+- **Fichiers modifiés** : `changelog.md`, `AGENTS.md`, `GEMINI.md`.
+- **Résumé** : Création de `changelog.md` (historique chronologique en 2–3 lignes max) et de `AGENTS.md` (règles de suivi des modifications et de relais multi-postes) ; initialisation du journal dans `GEMINI.md`.
+- **Points en attente / prochaines étapes** : Commiter et pousser ces fichiers sur GitHub ; aucune modification fonctionnelle en cours sur `6tem9-age-gate/6tem9-age-gate.php` (v1.4.0).
