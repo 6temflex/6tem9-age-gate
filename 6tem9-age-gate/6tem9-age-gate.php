@@ -37,17 +37,20 @@ class SixTem9_Age_Gate {
 	 */
 	private function get_defaults() {
 		return array(
-			'enabled'        => 1,
-			'hide_logged_in' => 1,
-			'logo_url'       => '',
-			'brand_name'     => get_bloginfo( 'name' ),
-			'title'          => 'Vérification d’âge',
-			'min_age'        => 18,
-			'subtitle'       => "L'accès à ce site est réservé aux personnes majeures.\nVeuillez indiquer votre date de naissance.",
-			'disclaimer'     => "En validant, vous certifiez sur l’honneur que les informations fournies sont exactes et que vous avez l’âge légal requis.",
-			'redirect_url'   => 'https://www.google.com',
-			'color_primary'  => '#7c3aed',
-			'color_accent'   => '#db2777',
+			'enabled'          => 1,
+			'hide_logged_in'   => 1,
+			'schedule_enabled' => 0,
+			'schedule_start'   => '',
+			'schedule_end'     => '',
+			'logo_url'         => '',
+			'brand_name'       => get_bloginfo( 'name' ),
+			'title'            => 'Vérification d’âge',
+			'min_age'          => 18,
+			'subtitle'         => "L'accès à ce site est réservé aux personnes majeures.\nVeuillez indiquer votre date de naissance.",
+			'disclaimer'       => "En validant, vous certifiez sur l’honneur que les informations fournies sont exactes et que vous avez l’âge légal requis.",
+			'redirect_url'     => 'https://www.google.com',
+			'color_primary'    => '#7c3aed',
+			'color_accent'     => '#db2777',
 		);
 	}
 
@@ -96,14 +99,70 @@ class SixTem9_Age_Gate {
 	}
 
 	/**
+	 * Nettoie et valide une date/heure de planification au format HTML5 datetime-local
+	 *
+	 * @param mixed  $value       Valeur brute soumise par le formulaire.
+	 * @param string $field_label Libellé du champ pour les messages d'erreur.
+	 * @return string Date formatée (Y-m-d\TH:i) ou chaîne vide.
+	 */
+	private function sanitize_schedule_datetime( $value, $field_label ) {
+		if ( ! is_string( $value ) ) {
+			return '';
+		}
+
+		$raw = trim( sanitize_text_field( $value ) );
+		if ( '' === $raw ) {
+			return '';
+		}
+
+		$timezone = wp_timezone();
+		$dt       = DateTimeImmutable::createFromFormat( 'Y-m-d\TH:i', $raw, $timezone );
+		$errors   = DateTimeImmutable::getLastErrors();
+		$has_err  = ( false !== $errors ) && ( $errors['warning_count'] > 0 || $errors['error_count'] > 0 );
+
+		if ( false === $dt || $has_err ) {
+			add_settings_error(
+				$this->option_name,
+				'st9_schedule_invalid_date',
+				sprintf( '%s : format de date ou d’heure invalide.', $field_label ),
+				'error'
+			);
+			return '';
+		}
+
+		return $dt->format( 'Y-m-d\TH:i' );
+	}
+
+	/**
 	 * Nettoie et valide les données avant enregistrement
 	 */
 	public function sanitize_settings( $input ) {
 		$defaults = $this->get_defaults();
 		$clean    = array();
 
-		$clean['enabled']        = ! empty( $input['enabled'] ) ? 1 : 0;
-		$clean['hide_logged_in'] = ! empty( $input['hide_logged_in'] ) ? 1 : 0;
+		$clean['enabled']          = ! empty( $input['enabled'] ) ? 1 : 0;
+		$clean['hide_logged_in']   = ! empty( $input['hide_logged_in'] ) ? 1 : 0;
+		$clean['schedule_enabled'] = ! empty( $input['schedule_enabled'] ) ? 1 : 0;
+		$clean['schedule_start']   = isset( $input['schedule_start'] ) ? $this->sanitize_schedule_datetime( $input['schedule_start'], 'Date de début d’affichage' ) : '';
+		$clean['schedule_end']     = isset( $input['schedule_end'] ) ? $this->sanitize_schedule_datetime( $input['schedule_end'], 'Date de fin d’affichage' ) : '';
+
+		// Vérification de cohérence : la date de fin ne peut pas précéder la date de début
+		if ( '' !== $clean['schedule_start'] && '' !== $clean['schedule_end'] ) {
+			$timezone = wp_timezone();
+			$start_dt = DateTimeImmutable::createFromFormat( 'Y-m-d\TH:i', $clean['schedule_start'], $timezone );
+			$end_dt   = DateTimeImmutable::createFromFormat( 'Y-m-d\TH:i', $clean['schedule_end'], $timezone );
+
+			if ( $start_dt && $end_dt && $end_dt < $start_dt ) {
+				add_settings_error(
+					$this->option_name,
+					'st9_schedule_invalid_range',
+					'La date de fin d’affichage doit être postérieure ou égale à la date de début. La date de fin a été réinitialisée.',
+					'error'
+				);
+				$clean['schedule_end'] = '';
+			}
+		}
+
 		$clean['logo_url']       = ! empty( $input['logo_url'] ) ? esc_url_raw( $input['logo_url'] ) : '';
 		$clean['brand_name']     = isset( $input['brand_name'] ) ? sanitize_text_field( $input['brand_name'] ) : $defaults['brand_name'];
 		$clean['title']          = isset( $input['title'] ) ? sanitize_text_field( $input['title'] ) : $defaults['title'];
@@ -118,15 +177,137 @@ class SixTem9_Age_Gate {
 	}
 
 	/**
+	 * Évalue l'état courant de la fenêtre de planification selon le fuseau horaire WordPress
+	 *
+	 * @param array|null $settings Réglages optionnels déjà chargés.
+	 * @return array{state:string,label:string,description:string,badge_class:string}
+	 */
+	private function get_schedule_status( $settings = null ) {
+		if ( null === $settings ) {
+			$settings = $this->get_settings();
+		}
+
+		if ( empty( $settings['schedule_enabled'] ) ) {
+			return array(
+				'state'       => 'disabled',
+				'label'       => 'Planification désactivée',
+				'description' => 'Affichage permanent dès que la vérification d’âge est activée.',
+				'badge_class' => 'st9-badge-disabled',
+			);
+		}
+
+		$timezone    = wp_timezone();
+		$now         = current_datetime();
+		$date_format = get_option( 'date_format' ) . ' ' . get_option( 'time_format' );
+
+		$start_dt = ! empty( $settings['schedule_start'] )
+			? DateTimeImmutable::createFromFormat( 'Y-m-d\TH:i', $settings['schedule_start'], $timezone )
+			: false;
+		$end_dt   = ! empty( $settings['schedule_end'] )
+			? DateTimeImmutable::createFromFormat( 'Y-m-d\TH:i', $settings['schedule_end'], $timezone )
+			: false;
+
+		if ( $start_dt && $now < $start_dt ) {
+			return array(
+				'state'       => 'scheduled',
+				'label'       => 'Planifiée dans le futur',
+				'description' => sprintf( 'La fenêtre d’affichage débutera le %s.', wp_date( $date_format, $start_dt->getTimestamp(), $timezone ) ),
+				'badge_class' => 'st9-badge-scheduled',
+			);
+		}
+
+		if ( $end_dt && $now > $end_dt ) {
+			return array(
+				'state'       => 'expired',
+				'label'       => 'Expirée',
+				'description' => sprintf( 'La fenêtre d’affichage s’est terminée le %s.', wp_date( $date_format, $end_dt->getTimestamp(), $timezone ) ),
+				'badge_class' => 'st9-badge-expired',
+			);
+		}
+
+		if ( $start_dt && $end_dt ) {
+			$desc = sprintf(
+				'Active du %s au %s.',
+				wp_date( $date_format, $start_dt->getTimestamp(), $timezone ),
+				wp_date( $date_format, $end_dt->getTimestamp(), $timezone )
+			);
+		} elseif ( $start_dt ) {
+			$desc = sprintf( 'Active depuis le %s (sans date de fin).', wp_date( $date_format, $start_dt->getTimestamp(), $timezone ) );
+		} elseif ( $end_dt ) {
+			$desc = sprintf( 'Active jusqu’au %s.', wp_date( $date_format, $end_dt->getTimestamp(), $timezone ) );
+		} else {
+			$desc = 'Active immédiatement (aucune borne de date définie).';
+		}
+
+		return array(
+			'state'       => 'active',
+			'label'       => 'Fenêtre active',
+			'description' => $desc,
+			'badge_class' => 'st9-badge-active',
+		);
+	}
+
+	/**
 	 * Affiche le formulaire d'administration
 	 */
 	public function render_settings_page() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-		$settings = $this->get_settings();
-		$has_logo = ! empty( $settings['logo_url'] );
+		$settings         = $this->get_settings();
+		$has_logo         = ! empty( $settings['logo_url'] );
+		$schedule_enabled = ! empty( $settings['schedule_enabled'] );
+		$schedule_status  = $this->get_schedule_status( $settings );
+		$timezone_label   = wp_timezone_string();
 		?>
+		<style id="st9-admin-schedule-css">
+			#st9-schedule-status {
+				margin-top: 10px;
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				flex-wrap: wrap;
+			}
+			#st9-schedule-status .st9-schedule-badge {
+				display: inline-block;
+				padding: 4px 10px;
+				border-radius: 999px;
+				font-size: 12px;
+				font-weight: 600;
+				line-height: 1.4;
+			}
+			#st9-schedule-status .st9-badge-active {
+				background: #dcfce7;
+				color: #166534;
+				border: 1px solid #86efac;
+			}
+			#st9-schedule-status .st9-badge-scheduled {
+				background: #dbeafe;
+				color: #1e40af;
+				border: 1px solid #93c5fd;
+			}
+			#st9-schedule-status .st9-badge-expired {
+				background: #fee2e2;
+				color: #991b1b;
+				border: 1px solid #fca5a5;
+			}
+			#st9-schedule-status .st9-badge-disabled {
+				background: #f3f4f6;
+				color: #374151;
+				border: 1px solid #d1d5db;
+			}
+			#st9-schedule-status .st9-schedule-note {
+				color: #50575e;
+				font-size: 13px;
+			}
+			#st9-schedule-status .st9-schedule-warning {
+				width: 100%;
+				margin: 2px 0 0 0;
+				color: #b45309;
+				font-size: 12.5px;
+				font-weight: 500;
+			}
+		</style>
 		<div class="wrap">
 			<h1>Réglages — Vérification d'âge</h1>
 			<form method="post" action="options.php">
@@ -139,6 +320,42 @@ class SixTem9_Age_Gate {
 								<input type="checkbox" id="st9_enabled" name="<?php echo esc_attr( $this->option_name ); ?>[enabled]" value="1" <?php checked( 1, $settings['enabled'] ); ?>>
 								Afficher la fenêtre de vérification d'âge sur le site
 							</label>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">Planification</th>
+						<td>
+							<label for="st9_schedule_enabled">
+								<input type="checkbox" id="st9_schedule_enabled" name="<?php echo esc_attr( $this->option_name ); ?>[schedule_enabled]" value="1" <?php checked( 1, $settings['schedule_enabled'] ); ?>>
+								Limiter l'affichage à une plage de dates
+							</label>
+							<div id="st9-schedule-status">
+								<span class="st9-schedule-badge <?php echo esc_attr( $schedule_status['badge_class'] ); ?>">
+									<?php echo esc_html( $schedule_status['label'] ); ?>
+								</span>
+								<span class="st9-schedule-note">
+									<?php echo esc_html( $schedule_status['description'] ); ?>
+								</span>
+								<?php if ( $schedule_enabled && empty( $settings['enabled'] ) ) : ?>
+									<p class="st9-schedule-warning">
+										Attention : la case « Activation » ci-dessus est actuellement décochée, la modale ne s'affichera donc pas.
+									</p>
+								<?php endif; ?>
+							</div>
+						</td>
+					</tr>
+					<tr class="st9-schedule-row" style="<?php echo $schedule_enabled ? '' : 'display:none;'; ?>">
+						<th scope="row"><label for="st9_schedule_start">Date de début d'affichage</label></th>
+						<td>
+							<input type="datetime-local" id="st9_schedule_start" name="<?php echo esc_attr( $this->option_name ); ?>[schedule_start]" value="<?php echo esc_attr( $settings['schedule_start'] ); ?>">
+							<p class="description">Optionnel. Laissez vide pour activer immédiatement (fuseau horaire WordPress : <code><?php echo esc_html( $timezone_label ); ?></code>).</p>
+						</td>
+					</tr>
+					<tr class="st9-schedule-row" style="<?php echo $schedule_enabled ? '' : 'display:none;'; ?>">
+						<th scope="row"><label for="st9_schedule_end">Date de fin d'affichage</label></th>
+						<td>
+							<input type="datetime-local" id="st9_schedule_end" name="<?php echo esc_attr( $this->option_name ); ?>[schedule_end]" value="<?php echo esc_attr( $settings['schedule_end'] ); ?>">
+							<p class="description">Optionnel. Laissez vide pour un affichage sans date de fin (fuseau horaire WordPress : <code><?php echo esc_html( $timezone_label ); ?></code>).</p>
 						</td>
 					</tr>
 					<tr>
@@ -254,6 +471,15 @@ class SixTem9_Age_Gate {
 					$('#st9-logo-preview').attr('src', '');
 					$('#st9-logo-preview-wrapper, #st9-remove-logo-btn').hide();
 				});
+
+				// Affichage conditionnel des champs de planification
+				$('#st9_schedule_enabled').on('change', function() {
+					if ($(this).is(':checked')) {
+						$('.st9-schedule-row').show();
+					} else {
+						$('.st9-schedule-row').hide();
+					}
+				});
 			});
 		</script>
 		<?php
@@ -275,6 +501,14 @@ class SixTem9_Age_Gate {
 
 		if ( ! empty( $settings['hide_logged_in'] ) && is_user_logged_in() ) {
 			return false;
+		}
+
+		// Vérification de la fenêtre de planification si activée
+		if ( ! empty( $settings['schedule_enabled'] ) ) {
+			$schedule_status = $this->get_schedule_status( $settings );
+			if ( 'active' !== $schedule_status['state'] ) {
+				return false;
+			}
 		}
 
 		return true;
